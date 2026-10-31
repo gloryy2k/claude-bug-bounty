@@ -474,10 +474,11 @@ if [ "${BBASM_SKIP_ACTIVE_CRAWL:-0}" != "1" ] && command -v katana &>/dev/null &
     timeout 300 katana \
         ${BBASM_KATANA_ARGS[@]+"${BBASM_KATANA_ARGS[@]}"} \
         -list "$RECON_DIR/live/urls.txt" \
-        -d 3 -jc -kf all -silent \
+        -d 3 -jc -kf all -silent -jsonl -omit-raw -omit-body -disable-update-check \
         -c 50 -p 20 \
         ${BB_AUTH_ARGS[@]+"${BB_AUTH_ARGS[@]}"} \
-        -o "$RECON_DIR/urls/katana.txt" 2>/dev/null || true
+        2>/dev/null | python3 "$(dirname "${BASH_SOURCE[0]}")/katana_output.py" \
+        --urls "$RECON_DIR/urls/katana.txt" --statuses "$RECON_DIR/urls/http_status.jsonl" || true
     log_done "katana: $(wc -l < "$RECON_DIR/urls/katana.txt" 2>/dev/null || echo 0) URLs"
 fi
 
