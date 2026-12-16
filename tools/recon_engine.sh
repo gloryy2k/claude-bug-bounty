@@ -14,6 +14,7 @@ _bbasm_tool_args() {
     BBASM_NUCLEI_ARGS=()
     if [ "${BBASM_NO_REDIRECT:-1}" = "1" ]; then
         BBASM_KATANA_ARGS+=(-disable-redirects)
+        BBASM_NUCLEI_ARGS+=(-disable-redirects)
     else
         BBASM_HTTPX_ARGS+=(-follow-redirects)
     fi
@@ -80,9 +81,45 @@ _bbasm_collect_history() {
             log_warn "Historical collection skipped (GNU timeout unavailable)"
             return 0
         fi
-        log_step "Running gau (historical URLs, ${budget}s cap)..."
-        "$limiter" -k 5 "$budget" gau --threads 20 < "$targets" \
-            > "$RECON_DIR/urls/gau.txt" 2>/dev/null || log_warn "gau failed or timed out; keeping partial output"
+        # Per-host cache (BBASM_CACHE_DIR/history/<host>.txt, cumulative): archives change slowly, and gau is cut at
+        # ${budget}s every run, so asking again each scan mostly re-downloads the same list, a different part each time.
+        local cache="${BBASM_CACHE_DIR:+$BBASM_CACHE_DIR/history}" ttl="${BBASM_HISTORY_CACHE_TTL:-0}" ask="$targets" host
+        : > "$RECON_DIR/urls/gau.txt"
+        if [ -n "$cache" ] && [ "$ttl" -gt 0 ] 2>/dev/null; then
+            mkdir -p "$cache"
+            ask="$RECON_DIR/.historical-ask.txt"; : > "$ask"
+            while IFS= read -r host; do
+                if [ -f "$cache/$host.txt" ] && [ $(( $(date +%s) - $(stat -c %Y "$cache/$host.txt") )) -lt "$ttl" ]; then
+                    cat "$cache/$host.txt" >> "$RECON_DIR/urls/gau.txt"
+                else
+                    echo "$host" >> "$ask"
+                fi
+            done < "$targets"
+            [ -s "$ask" ] || log_done "gau: every host answered from the cache (TTL ${ttl}s)"
+        fi
+        if [ -s "$ask" ]; then
+            log_step "Running gau (historical URLs, ${budget}s cap)..."
+            local fresh="$RECON_DIR/.gau-fresh.txt" ok=1
+            "$limiter" -k 5 "$budget" gau --threads 20 < "$ask" > "$fresh" 2>/dev/null \
+                || { ok=0; log_warn "gau failed or timed out; keeping partial output"; }
+            cat "$fresh" >> "$RECON_DIR/urls/gau.txt"
+            if [ -n "$cache" ] && [ "$ask" != "$targets" ]; then
+                # New URLs are always added; the cache time is renewed only by a run gau finished.
+                while IFS= read -r host; do
+                    awk -v h="$host" '{u=$0; sub(/^[a-zA-Z]+:\/\//,"",u); sub(/[\/:?#].*/,"",u); u=tolower(u)}
+                        u==h || substr(u, length(u)-length(h)) == "."h' "$fresh" > "$cache/.$host.new"
+                    if [ -f "$cache/$host.txt" ]; then
+                        local stamp; stamp=$(stat -c %Y "$cache/$host.txt")
+                        sort -u "$cache/$host.txt" "$cache/.$host.new" -o "$cache/$host.txt"
+                        [ "$ok" = 1 ] || touch -d "@$stamp" "$cache/$host.txt"
+                    elif [ "$ok" = 1 ]; then
+                        sort -u "$cache/.$host.new" -o "$cache/$host.txt"
+                    fi
+                    rm -f "$cache/.$host.new"
+                done < "$ask"
+            fi
+            rm -f "$fresh"
+        fi
     else
         log_warn "gau not installed — using bounded wayback fallback"
         local deadline=$((SECONDS + budget)) remaining history_host history_pattern
@@ -422,40 +459,6 @@ else
 fi
 
 # ============================================================
-# Phase 3: Port Scanning
-# ============================================================
-echo ""
-log_info "Phase 3: Port Scanning"
-
-if [ "${BBASM_SKIP_NMAP:-0}" = "1" ]; then
-    log_warn "nmap skipped (BBASM)"
-elif command -v nmap &>/dev/null; then
-    log_step "Running nmap (top 1000 ports) on $TARGET..."
-    BBASM_NMAP_ARGS=()
-    [ "${BBASM_NMAP_CONNECT:-0}" = "1" ] && BBASM_NMAP_ARGS+=(-sT)
-    if [ "${BBASM_MANAGED:-0}" = "1" ] && [ "$TARGET_TYPE" = "list" ]; then
-        BBASM_NMAP_ARGS+=(-iL "$LIST_FILE")
-    else
-        BBASM_NMAP_ARGS+=("$TARGET")
-    fi
-    nmap -sV --top-ports 1000 -T4 --open "${BBASM_NMAP_ARGS[@]}" \
-        -oN "$RECON_DIR/ports/nmap_results.txt" \
-        -oG "$RECON_DIR/ports/nmap_greppable.txt" 2>/dev/null || true
-    log_done "Nmap scan complete"
-
-    # Extract open ports (macOS compatible - no grep -P). One greppable line can list several open ports
-    # ("Ports: 80/open/tcp//.../, 443/open/tcp//.../"); the previous `sed 's/.*(...).../ '` was greedy and kept
-    # only the LAST port of each line (BBASM's results.py reads nmap_greppable.txt directly to work around this —
-    # see NOTES.md FN2 — but this file is still shown in Phase 3's own summary below). `grep -oE` returns every
-    # non-overlapping match on its own line, so every port a line lists is kept.
-    grep -oE '[0-9]+/open' "$RECON_DIR/ports/nmap_greppable.txt" 2>/dev/null \
-        | sort -t/ -k1,1n -u > "$RECON_DIR/ports/open_ports.txt" 2>/dev/null || true
-    log_done "Open ports: $(wc -l < "$RECON_DIR/ports/open_ports.txt" 2>/dev/null || echo 0)"
-else
-    log_warn "nmap not installed — skipping"
-fi
-
-# ============================================================
 # Phase 4: URL Collection
 # ============================================================
 echo ""
@@ -512,7 +515,9 @@ fi
 echo ""
 log_info "Phase 5: JavaScript Analysis"
 
-if [ "${BBASM_SKIP_ACTIVE_CRAWL:-0}" != "1" ] && [ -s "$RECON_DIR/urls/js_files.txt" ]; then
+if [ "${BBASM_SKIP_JS_ANALYSIS:-0}" = "1" ]; then
+    log_warn "JS analysis: done by BBASM after this command (one download per file, jsmin)"
+elif [ "${BBASM_SKIP_ACTIVE_CRAWL:-0}" != "1" ] && [ -s "$RECON_DIR/urls/js_files.txt" ]; then
     log_step "Extracting endpoints from JS files..."
     mkdir -p "$RECON_DIR/js"
     # js_files.txt is grepped out of urls/all.txt, which also carries gau/wayback (historical, not host-verified)
@@ -527,26 +532,23 @@ if [ "${BBASM_SKIP_ACTIVE_CRAWL:-0}" != "1" ] && [ -s "$RECON_DIR/urls/js_files.
     SKIPPED=$(( $(wc -l < "$RECON_DIR/urls/js_files.txt") - $(wc -l < "$JS_URLS") ))
     [ "$SKIPPED" -gt 0 ] && log_warn "JS analysis: $SKIPPED URL(s) outside this recon's own scope skipped (not fetched)"
 
+    # One download per file (it used to be two), and `grep -o` keeps every quoted path on a line: the old
+    # `sed 's/.*"(...)".*/\1/p'` was greedy and kept only the LAST one, and minified bundles are a single line.
+    JS_BODY="$RECON_DIR/js/.body"
+    : > "$RECON_DIR/js/endpoints_raw.txt"
     while IFS= read -r js_url; do
-        curl -s --max-time 10 ${BB_AUTH_ARGS[@]+"${BB_AUTH_ARGS[@]}"} "$js_url" 2>/dev/null | \
-            sed -nE 's/.*["'"'"']([a-zA-Z0-9_/.-]*(\/[a-zA-Z0-9_/.-]+)+)["'"'"'].*/\1/p' \
+        curl -s --max-time 10 ${BB_AUTH_ARGS[@]+"${BB_AUTH_ARGS[@]}"} "$js_url" -o "$JS_BODY" 2>/dev/null || continue
+        grep -oE "[\"'][a-zA-Z0-9_/.-]*(/[a-zA-Z0-9_/.-]+)+[\"']" "$JS_BODY" | tr -d "\"'" \
             >> "$RECON_DIR/js/endpoints_raw.txt" 2>/dev/null || true
+        grep -oiE '(api[_-]?key|api[_-]?secret|access[_-]?token|auth[_-]?token|client[_-]?secret|password|secret[_-]?key)["\s]*[:=]["\s]*[a-zA-Z0-9_\-]{8,}' "$JS_BODY" \
+            >> "$RECON_DIR/js/potential_secrets.txt" 2>/dev/null || true
     done < "$JS_URLS"
-
-    if [ -f "$RECON_DIR/js/endpoints_raw.txt" ]; then
-        sort -u "$RECON_DIR/js/endpoints_raw.txt" > "$RECON_DIR/js/endpoints.txt"
-        log_done "JS endpoints: $(wc -l < "$RECON_DIR/js/endpoints.txt" 2>/dev/null || echo 0)"
-
-        # Extract potential secrets from JS
-        while IFS= read -r js_url; do
-            curl -s --max-time 10 ${BB_AUTH_ARGS[@]+"${BB_AUTH_ARGS[@]}"} "$js_url" 2>/dev/null | \
-                grep -oiE '(api[_-]?key|api[_-]?secret|access[_-]?token|auth[_-]?token|client[_-]?secret|password|secret[_-]?key)["\s]*[:=]["\s]*[a-zA-Z0-9_\-]{8,}' \
-                >> "$RECON_DIR/js/potential_secrets.txt" 2>/dev/null || true
-        done < "$JS_URLS"
-        if [ -s "$RECON_DIR/js/potential_secrets.txt" ]; then
-            sort -u "$RECON_DIR/js/potential_secrets.txt" -o "$RECON_DIR/js/potential_secrets.txt"
-            log_warn "Potential secrets found in JS: $(wc -l < "$RECON_DIR/js/potential_secrets.txt")"
-        fi
+    rm -f "$JS_BODY"
+    sort -u "$RECON_DIR/js/endpoints_raw.txt" > "$RECON_DIR/js/endpoints.txt"
+    log_done "JS endpoints: $(wc -l < "$RECON_DIR/js/endpoints.txt" 2>/dev/null || echo 0)"
+    if [ -s "$RECON_DIR/js/potential_secrets.txt" ]; then
+        sort -u "$RECON_DIR/js/potential_secrets.txt" -o "$RECON_DIR/js/potential_secrets.txt"
+        log_warn "Potential secrets found in JS: $(wc -l < "$RECON_DIR/js/potential_secrets.txt")"
     fi
 else
     log_warn "No JS files found — skipping JS analysis"
@@ -641,14 +643,12 @@ if [ "${BBASM_SKIP_ACTIVE_CRAWL:-0}" != "1" ] && [ -s "$RECON_DIR/live/urls.txt"
     # deep-stage command to what is left of the scan's overall timeout) is the real safety net.
     while IFS= read -r base_url; do
         for path in "${CONFIG_PATHS[@]}"; do
-            STATUS=$(curl -s -o /dev/null -w "%{http_code}" --max-time 5 ${BB_AUTH_ARGS[@]+"${BB_AUTH_ARGS[@]}"} "${base_url}${path}" 2>/dev/null || echo "000")
-            if [ "$STATUS" = "200" ]; then
-                CONTENT_TYPE=$(curl -sI --max-time 5 ${BB_AUTH_ARGS[@]+"${BB_AUTH_ARGS[@]}"} "${base_url}${path}" 2>/dev/null | grep -i content-type | head -1)
-                # Only flag if it returns JS/JSON/text (not HTML error pages)
-                if echo "$CONTENT_TYPE" | grep -qiE '(javascript|json|text/plain)'; then
-                    echo "[EXPOSED] ${base_url}${path}" >> "$RECON_DIR/exposure/config_files.txt"
-                    log_vuln "Config exposed: ${base_url}${path}"
-                fi
+            # One request gives both the status and the content type (it used to be a GET, then a HEAD).
+            RESULT=$(curl -s -o /dev/null -w "%{http_code} %{content_type}" --max-time 5 ${BB_AUTH_ARGS[@]+"${BB_AUTH_ARGS[@]}"} "${base_url}${path}" 2>/dev/null || echo "000")
+            # Only flag if it returns JS/JSON/text (not HTML error pages)
+            if [ "${RESULT%% *}" = "200" ] && echo "${RESULT#* }" | grep -qiE '(javascript|json|text/plain)'; then
+                echo "[EXPOSED] ${base_url}${path}" >> "$RECON_DIR/exposure/config_files.txt"
+                log_warn "Config exposed: ${base_url}${path}"
             fi
         done
     done < "$RECON_DIR/live/urls.txt"
@@ -812,6 +812,40 @@ elif command -v nuclei &>/dev/null && [ -s "$RECON_DIR/live/urls.txt" ]; then
     fi
 else
     [ -z "$(command -v nuclei)" ] && log_warn "nuclei not installed — see ./tools/external_arsenal.sh --install-hint nuclei"
+fi
+
+# ============================================================
+# Phase 3: Port Scanning (runs last: slow, and the web phases matter more for the same budget)
+# ============================================================
+echo ""
+log_info "Phase 3: Port Scanning"
+
+if [ "${BBASM_SKIP_NMAP:-0}" = "1" ]; then
+    log_warn "nmap skipped (BBASM)"
+elif command -v nmap &>/dev/null; then
+    log_step "Running nmap (top 1000 ports) on $TARGET..."
+    BBASM_NMAP_ARGS=()
+    [ "${BBASM_NMAP_CONNECT:-0}" = "1" ] && BBASM_NMAP_ARGS+=(-sT)
+    if [ "${BBASM_MANAGED:-0}" = "1" ] && [ "$TARGET_TYPE" = "list" ]; then
+        BBASM_NMAP_ARGS+=(-iL "$LIST_FILE")
+    else
+        BBASM_NMAP_ARGS+=("$TARGET")
+    fi
+    nmap -sV --top-ports 1000 -T4 --open "${BBASM_NMAP_ARGS[@]}" \
+        -oN "$RECON_DIR/ports/nmap_results.txt" \
+        -oG "$RECON_DIR/ports/nmap_greppable.txt" 2>/dev/null || true
+    log_done "Nmap scan complete"
+
+    # Extract open ports (macOS compatible - no grep -P). One greppable line can list several open ports
+    # ("Ports: 80/open/tcp//.../, 443/open/tcp//.../"); the previous `sed 's/.*(...).../ '` was greedy and kept
+    # only the LAST port of each line (BBASM's results.py reads nmap_greppable.txt directly to work around this —
+    # see NOTES.md FN2 — but this file is still shown in Phase 3's own summary below). `grep -oE` returns every
+    # non-overlapping match on its own line, so every port a line lists is kept.
+    grep -oE '[0-9]+/open' "$RECON_DIR/ports/nmap_greppable.txt" 2>/dev/null \
+        | sort -t/ -k1,1n -u > "$RECON_DIR/ports/open_ports.txt" 2>/dev/null || true
+    log_done "Open ports: $(wc -l < "$RECON_DIR/ports/open_ports.txt" 2>/dev/null || echo 0)"
+else
+    log_warn "nmap not installed — skipping"
 fi
 
 # ============================================================

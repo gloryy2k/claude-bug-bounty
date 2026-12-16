@@ -130,6 +130,12 @@ case "$MODE" in
     # Pull every .js fetched during recon and grep with regex + (if available)
     # trufflehog filesystem mode. Recon stores raw contents inline only for the
     # secrets-grep step, so we re-fetch top JS bundles here for verification.
+    if [ -d "$TARGET/js_bundles" ]; then
+      # Already downloaded by the caller (BBASM: once, through its scope gate): scan those exact bytes.
+      JS_DIR="$TARGET/js_bundles"
+      cp "$TARGET/url_map.tsv" "$OUT_DIR/url_map.tsv" 2>/dev/null || : > "$OUT_DIR/url_map.tsv"
+      log "Scanning $(find "$JS_DIR" -type f | wc -l | tr -d ' ') JS bundle(s) already downloaded"
+    else
     JS_LIST="$TARGET/urls/js_files.txt"
     [ -s "$JS_LIST" ] || { err "no js_files.txt under $TARGET"; exit 1; }
     JS_DIR="$OUT_DIR/js_bundles"
@@ -142,6 +148,7 @@ case "$MODE" in
       printf '%s\t%s\n' "$fname.js" "$url" >> "$OUT_DIR/url_map.tsv"
       curl -sk --max-time 10 "$url" -o "$JS_DIR/$fname.js" 2>/dev/null || true
     done
+    fi
     _have trufflehog  && _run_trufflehog  "$JS_DIR" filesystem
     _have noseyparker && _run_noseyparker "$JS_DIR"
     # Fallback regex pass — runs even without trufflehog/noseyparker installed. "-h" used to suppress the
