@@ -89,7 +89,9 @@ _bbasm_collect_history() {
             mkdir -p "$cache"
             ask="$RECON_DIR/.historical-ask.txt"; : > "$ask"
             while IFS= read -r host; do
-                if [ -f "$cache/$host.txt" ] && [ $(( $(date +%s) - $(stat -c %Y "$cache/$host.txt") )) -lt "$ttl" ]; then
+                # BBASM_CACHE_REFRESH=1: ask gau for every host this run; the answers still go into the cache.
+                if [ "${BBASM_CACHE_REFRESH:-0}" != 1 ] && [ -f "$cache/$host.txt" ] \
+                        && [ $(( $(date +%s) - $(stat -c %Y "$cache/$host.txt") )) -lt "$ttl" ]; then
                     cat "$cache/$host.txt" >> "$RECON_DIR/urls/gau.txt"
                 else
                     echo "$host" >> "$ask"
