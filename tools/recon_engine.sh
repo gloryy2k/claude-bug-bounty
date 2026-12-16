@@ -537,7 +537,7 @@ elif [ "${BBASM_SKIP_ACTIVE_CRAWL:-0}" != "1" ] && [ -s "$RECON_DIR/urls/js_file
     JS_BODY="$RECON_DIR/js/.body"
     : > "$RECON_DIR/js/endpoints_raw.txt"
     while IFS= read -r js_url; do
-        curl -s --max-time 10 ${BB_AUTH_ARGS[@]+"${BB_AUTH_ARGS[@]}"} "$js_url" -o "$JS_BODY" 2>/dev/null || continue
+        curl -s --max-time 10 ${BB_AUTH_ARGS[@]+"${BB_AUTH_ARGS[@]}"} -o "$JS_BODY" "$js_url" 2>/dev/null || continue
         grep -oE "[\"'][a-zA-Z0-9_/.-]*(/[a-zA-Z0-9_/.-]+)+[\"']" "$JS_BODY" | tr -d "\"'" \
             >> "$RECON_DIR/js/endpoints_raw.txt" 2>/dev/null || true
         grep -oiE '(api[_-]?key|api[_-]?secret|access[_-]?token|auth[_-]?token|client[_-]?secret|password|secret[_-]?key)["\s]*[:=]["\s]*[a-zA-Z0-9_\-]{8,}' "$JS_BODY" \
