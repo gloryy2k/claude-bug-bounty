@@ -82,7 +82,7 @@ _run_noseyparker() {
   # QA-10 (test/qa10-tool-capability-registry@0c23987): unlike trufflehog, noseyparker has no verified
   # --include-paths-equivalent for a git-history scan in this script -- running it anyway on a repo the
   # user restricted to specific paths would exceed the scope they declared, the exact failure
-  # ARC_BBP_TRIAGE #1 was meant to close. Fail closed: skip it rather than guess at a flag translation
+  # the path restriction was meant to close. Fail closed: skip it rather than guess at a flag translation
   # that isn't confirmed to actually constrain history the same way.
   if [ -n "${INCLUDE_PATHS:-}" ]; then
     log "noseyparker skipped: scope is path-restricted (--include-paths) and noseyparker cannot be scoped to it here"
