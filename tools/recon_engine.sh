@@ -474,7 +474,7 @@ _bbasm_collect_history
 # handed to this stage, not a hardcoded top-50 -- that cap stayed invisible under the ScanConfig.deep_hosts default
 # of 50 but silently under-crawled as soon as a user raised deep_hosts (up to 200). The stage's own live/urls.txt
 # is already the deep pass's chosen host list; the 5min timeout below remains the real safety net.
-if [ "${BBASM_SKIP_ACTIVE_CRAWL:-0}" != "1" ] && command -v katana &>/dev/null && [ -s "$RECON_DIR/live/urls.txt" ]; then
+if [ "${BBASM_SKIP_ACTIVE_CRAWL:-0}" != "1" ] && [ "${BBASM_SKIP_KATANA:-0}" != "1" ] && command -v katana &>/dev/null && [ -s "$RECON_DIR/live/urls.txt" ]; then
     log_step "Running katana (active crawl, 5min cap)..."
     timeout 300 katana \
         ${BBASM_KATANA_ARGS[@]+"${BBASM_KATANA_ARGS[@]}"} \
