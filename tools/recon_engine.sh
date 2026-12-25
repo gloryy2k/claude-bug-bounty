@@ -9,7 +9,7 @@ set -uo pipefail
 
 # Safe defaults; setting an individual toggle to 0 restores tool behavior.
 _bbasm_tool_args() {
-    BBASM_HTTPX_ARGS=()
+    BBASM_HTTPX_ARGS=(-ip)   # httpx omits an empty title; the address block tells [title] from [tech]
     BBASM_KATANA_ARGS=()
     BBASM_NUCLEI_ARGS=()
     if [ "${BBASM_NO_REDIRECT:-1}" = "1" ]; then
